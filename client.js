@@ -26,56 +26,64 @@
 
   const zh = {
     'action.rerun': '重跑这条指令',
-    'action.rewind': '回退到这里',
+    'action.rewind': '回退到这条指令之前',
     'menu.rerunCurrent': '用当前模型重跑（{model}）',
     'menu.rerunCurrentGeneric': '用当前模型重跑',
     'menu.switchModel': '换一个模型重跑',
     'menu.loading': '正在加载模型列表…',
     'menu.empty': '没有可用的模型',
-    'menu.catalogFailed': '模型列表加载失败',
+    'menu.catalogFailed': '模型列表加载失败，请重新打开菜单重试',
     'menu.effortDefault': '{effort}（默认）',
-    'menu.denied': '当前没有创建分支的权限',
-    'menu.rewind': '回退到这里，输入新的指令',
-    'menu.rewindHint': '原对话保留不动，回退会新建一个分支',
+    'menu.filesDropped': '此消息含 {count} 个文件附件，重跑时不会重新发送',
+    'menu.rewind': '回退到这条指令之前，输入新的指令',
+    'menu.rewindHint': '原对话保留不动；这条指令及之后的内容不会带入新分支',
+    'notify.rerunStarting': '正在新分支中重跑这条指令…',
+    'notify.rewindStarting': '正在创建分支…',
     'notify.rerunStarted': '已在新分支中重新发送这条指令',
     'notify.rerunStartedFilesDropped': '已在新分支中重新发送这条指令，{count} 个文件附件未重新发送',
-    'notify.rewindStarted': '已回退到新分支，可以输入新的指令',
+    'notify.rewindStarted': '已新建分支并回退到这里，可以输入新的指令',
     'notify.noContent': '这条指令没有可重新发送的文字或图片',
     'notify.noCut': '无法确定这条指令之前的位置，请先向上加载更早的对话',
-    'notify.forkDenied': '当前没有创建分支的权限',
+    'notify.forkDenied': '没有创建分支的权限',
     'notify.forkFailed': '创建分支失败：{reason}',
     'notify.modelFailed': '分支已创建，但切换模型失败：{reason}',
     'notify.promptFailed': '分支已创建，但发送指令失败：{reason}',
+    'notify.backToSource': '返回原会话',
+    'notify.backFailed': '返回原会话失败',
   };
 
   const en = {
     'action.rerun': 'Rerun this instruction',
-    'action.rewind': 'Rewind to here',
+    'action.rewind': 'Rewind to before this message',
     'menu.rerunCurrent': 'Rerun with the current model ({model})',
     'menu.rerunCurrentGeneric': 'Rerun with the current model',
     'menu.switchModel': 'Rerun with another model',
     'menu.loading': 'Loading the model list…',
     'menu.empty': 'No models available',
-    'menu.catalogFailed': 'The model list could not be loaded',
+    'menu.catalogFailed': 'The model list could not be loaded. Reopen the menu to retry.',
     'menu.effortDefault': '{effort} (default)',
-    'menu.denied': 'Creating a branch is not allowed here',
-    'menu.rewind': 'Rewind to here and enter a new instruction',
-    'menu.rewindHint': 'The original conversation is kept; rewinding creates a branch',
+    'menu.filesDropped': 'This message has {count} file attachment(s) that will not be resent',
+    'menu.rewind': 'Rewind to before this message and enter a new instruction',
+    'menu.rewindHint': 'The original conversation is kept; this message and everything after it stay out of the new branch',
+    'notify.rerunStarting': 'Rerunning the instruction in a new branch…',
+    'notify.rewindStarting': 'Creating the branch…',
     'notify.rerunStarted': 'The instruction was sent again in a new branch',
-    'notify.rerunStartedFilesDropped': 'The instruction was sent again in a new branch; {count} file attachments were not resent',
-    'notify.rewindStarted': 'Rewound to a new branch. Enter a new instruction.',
+    'notify.rerunStartedFilesDropped': 'The instruction was sent again in a new branch; {count} file attachment(s) were not resent',
+    'notify.rewindStarted': 'Rewound. The new branch is open — enter a new instruction.',
     'notify.noContent': 'This instruction has no text or image to send again',
     'notify.noCut': 'The point before this instruction could not be located. Load earlier history first.',
-    'notify.forkDenied': 'Creating a branch is not allowed here',
+    'notify.forkDenied': 'Creating a branch is not allowed',
     'notify.forkFailed': 'Creating the branch failed: {reason}',
     'notify.modelFailed': 'The branch was created, but switching the model failed: {reason}',
     'notify.promptFailed': 'The branch was created, but sending the instruction failed: {reason}',
+    'notify.backToSource': 'Back to the original session',
+    'notify.backFailed': 'Could not return to the original session',
   };
 
   // Colours come from the host theme tokens; the geometry copies the host's
-  // message action buttons (28px target around a 15px glyph).
+  // message action buttons (28px target around a 15px glyph, 8px row gap).
   const CSS = `
-.drr-actions { display: inline-flex; align-items: center; gap: 4px; }
+.drr-actions { display: inline-flex; align-items: center; gap: 8px; }
 .drr-action {
   display: inline-flex; align-items: center; justify-content: center;
   width: calc(28px + var(--dsh-content-font-delta, 0px));
@@ -101,9 +109,9 @@
 @media (prefers-reduced-motion: reduce) {
   .drr-action[data-drr-busy] svg { animation: none; }
 }
-.drr-visually-hidden {
-  position: absolute; width: 1px; height: 1px; overflow: hidden;
-  clip: rect(0 0 0 0); white-space: nowrap;
+.drr-action[data-unavailable] { cursor: default; opacity: 0.4; }
+@media (hover: hover) {
+  .drr-action[data-unavailable]:hover { background: transparent; color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); }
 }
 `;
 
@@ -228,9 +236,13 @@
     return snapshot.timeline.turns.get(number - 1);
   }
 
-  /** Build the menu of one rerun: the current model first, then every other model by provider. */
-  function buildRerunMenu({ t, current, catalog, canFork, rerun }) {
-    if (!canFork) return [{ id: 'denied', label: t('menu.denied'), disabled: true }];
+  /** Build the menu of one rerun: the current model first, then every other model. */
+  function buildRerunMenu({ t, current, catalog, canFork, content, rerun }) {
+    if (!canFork) return [{ id: 'denied', label: t('notify.forkDenied'), disabled: true }];
+    const plan = replayPlan(content);
+    if (plan.parts.length === 0 && plan.images.length === 0) {
+      return [{ id: 'noContent', label: t('notify.noContent'), disabled: true }];
+    }
     const actions = [];
     const name = modelName(catalog.value, current);
     actions.push({
@@ -238,6 +250,9 @@
       label: name === undefined ? t('menu.rerunCurrentGeneric') : t('menu.rerunCurrent', { model: name }),
       run: () => rerun(undefined),
     });
+    if (plan.droppedFiles > 0) {
+      actions.push({ id: 'filesDropped', label: t('menu.filesDropped', { count: plan.droppedFiles }), disabled: true });
+    }
     if (catalog.status !== 'ready') {
       actions.push({
         id: 'unavailable',
@@ -254,12 +269,17 @@
       return actions;
     }
     actions.push({ id: 'switch', label: t('menu.switchModel'), disabled: true, separatorBefore: true });
-    for (const group of groups) {
-      actions.push({
-        id: 'group:' + group.id,
-        label: group.name || group.id,
-        children: group.models.map((model) => modelAction(t, group, model, rerun)),
-      });
+    if (groups.length === 1) {
+      // One provider: list its models directly, without an extra submenu level.
+      for (const model of groups[0].models) actions.push(modelAction(t, groups[0], model, rerun));
+    } else {
+      for (const group of groups) {
+        actions.push({
+          id: 'group:' + group.id,
+          label: group.name || group.id,
+          children: group.models.map((model) => modelAction(t, group, model, rerun)),
+        });
+      }
     }
     return actions;
   }
@@ -289,7 +309,7 @@
   }
 
   function buildRewindMenu({ t, canFork, rewind }) {
-    if (!canFork) return [{ id: 'denied', label: t('menu.denied'), disabled: true }];
+    if (!canFork) return [{ id: 'denied', label: t('notify.forkDenied'), disabled: true }];
     return [
       { id: 'rewind', label: t('menu.rewind'), run: rewind },
       { id: 'hint', label: t('menu.rewindHint'), disabled: true },
@@ -344,9 +364,11 @@
     const RERUN_ICON = () => h('svg', { viewBox: '0 0 16 16', 'aria-hidden': true },
       h('path', { d: 'M13.5 8a5.5 5.5 0 1 1-1.6-3.9', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linecap': 'round' }),
       h('path', { d: 'M13.7 2.6v3.2h-3.2', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+    // A counterclockwise arrow reads as "back in time", distinct from the
+    // clockwise rerun arrow and from a reply gesture.
     const REWIND_ICON = () => h('svg', { viewBox: '0 0 16 16', 'aria-hidden': true },
-      h('path', { d: 'M6.5 3.5 3 7l3.5 3.5', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }),
-      h('path', { d: 'M3 7h6.5a3.5 3.5 0 0 1 0 7H8', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+      h('path', { d: 'M2.5 8a5.5 5.5 0 1 0 1.6-3.9', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linecap': 'round' }),
+      h('path', { d: 'M2.3 2.6v3.2h3.2', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
 
     /** One read-only element that carries the stylesheet, so it unmounts with the plugin. */
     function Styles() {
@@ -364,15 +386,24 @@
       const notify = (message, success) => { ctx.contextMenus.notify(message, success); };
       const catalog = createCatalog(ctx);
 
-      /** Mark one message busy while its action runs, so its row stays revealed. */
-      async function run(messageId, operation) {
-        const previous = ongoing.getSnapshot();
-        ongoing.set(new Set(previous).add(messageId));
+      /** A failure after the branch exists offers a way back to the source. */
+      const notifyFailure = (message, sourceSessionId) => {
+        ctx.contextMenus.notify(message, false, {
+          label: t('notify.backToSource'),
+          run: () => { ctx.uiWorkspace.openSession(sourceSessionId); },
+          failureLabel: t('notify.backFailed'),
+        });
+      };
+
+      /** Mark one message+action busy while it runs, so its own button spins. */
+      async function run(messageId, mode, operation) {
+        const key = messageId + ':' + mode;
+        ongoing.set(new Set(ongoing.getSnapshot()).add(key));
         try {
           await operation();
         } finally {
           const next = new Set(ongoing.getSnapshot());
-          next.delete(messageId);
+          next.delete(key);
           ongoing.set(next);
         }
       }
@@ -424,6 +455,7 @@
           notify(t('notify.noContent'), false);
           return;
         }
+        notify(t('notify.rerunStarting'), true);
         let childId;
         try {
           childId = await forkBranch(target);
@@ -464,13 +496,14 @@
             ? t('notify.rerunStartedFilesDropped', { count: plan.droppedFiles })
             : t('notify.rerunStarted'), true);
         } catch (error) {
-          notify(messageOf(error), false);
+          notifyFailure(messageOf(error), target.sessionId);
         }
         ctx.uiWorkspace.openSession(childId);
       }
 
       /** Open a new branch that ends right before the captured message's turn. */
       async function rewind(target) {
+        notify(t('notify.rewindStarting'), true);
         try {
           const childId = await forkBranch(target);
           ctx.uiWorkspace.openSession(childId);
@@ -529,7 +562,8 @@
           const previous = useChat((snapshot) => previousTurnOf(snapshot, node));
           const canFork = useAccess('session/fork');
           const modelSelection = useProjection('modelSelection');
-          const busy = React.useSyncExternalStore(ongoing.subscribe, () => ongoing.getSnapshot().has(messageId));
+          const busyRerun = React.useSyncExternalStore(ongoing.subscribe, () => ongoing.getSnapshot().has(messageId + ':rerun'));
+          const busyRewind = React.useSyncExternalStore(ongoing.subscribe, () => ongoing.getSnapshot().has(messageId + ':rewind'));
           const { getTriggerProps } = useContextMenu();
           const opener = React.useId();
           // Right-click and the context-menu key resolve the target when the gesture begins.
@@ -567,26 +601,29 @@
             ? getTriggerProps(() => capture(mode), undefined, opener)
             : {});
           const denied = () => { ctx.contextMenus.notify(t('notify.forkDenied'), false); };
+          const click = (mode, busy) => (event) => {
+            if (busy) return;
+            if (!canFork) { denied(); return; }
+            open(mode)(event);
+          };
+
+          const button = (mode, label, icon, busy) => h('button', {
+            type: 'button',
+            className: 'drr-action',
+            'aria-label': label,
+            title: canFork ? label : t('notify.forkDenied'),
+            'aria-disabled': canFork ? undefined : 'true',
+            'data-unavailable': canFork ? undefined : '',
+            'aria-busy': busy ? 'true' : undefined,
+            'data-drr-busy': busy ? '' : undefined,
+            'data-action-ongoing': busy ? 'true' : undefined,
+            onClick: click(mode, busy),
+            ...trigger(mode),
+          }, h(icon));
 
           return h('span', { className: 'drr-actions' },
-            h('button', {
-              type: 'button',
-              className: 'drr-action',
-              'aria-label': t('action.rerun'),
-              title: t('action.rerun'),
-              'data-drr-busy': busy ? '' : undefined,
-              'data-action-ongoing': busy ? 'true' : undefined,
-              onClick: canFork ? open('rerun') : denied,
-              ...trigger('rerun'),
-            }, h(RERUN_ICON)),
-            h('button', {
-              type: 'button',
-              className: 'drr-action',
-              'aria-label': t('action.rewind'),
-              title: t('action.rewind'),
-              onClick: canFork ? open('rewind') : denied,
-              ...trigger('rewind'),
-            }, h(REWIND_ICON)));
+            button('rerun', t('action.rerun'), RERUN_ICON, busyRerun),
+            button('rewind', t('action.rewind'), REWIND_ICON, busyRewind));
         }
 
         ctx.slots.inject(SLOT, () => ctx.slots.register({ name: SLOT, id: ENTRY_ID, order: 20 }, MessageActions));
@@ -600,7 +637,7 @@
           observe: () => [catalog.store],
           resolve: (target) => {
             if (target.mode === 'rewind') {
-              return buildRewindMenu({ t, canFork: target.canFork, rewind: () => run(target.messageId, () => rewind(target)) });
+              return buildRewindMenu({ t, canFork: target.canFork, rewind: () => run(target.messageId, 'rewind', () => rewind(target)) });
             }
             void catalog.ensure(false);
             return buildRerunMenu({
@@ -608,7 +645,8 @@
               current: target.current,
               catalog: catalog.store.getSnapshot(),
               canFork: target.canFork,
-              rerun: (selection) => run(target.messageId, () => rerun(target, selection)),
+              content: target.content,
+              rerun: (selection) => run(target.messageId, 'rerun', () => rerun(target, selection)),
             });
           },
         }));

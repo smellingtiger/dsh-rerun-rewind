@@ -68,29 +68,20 @@ function createHarness({ events = EVENTS, overrides = {} } = {}) {
   const calls = [];
   const disposers = [];
   const registered = { slots: [], menus: [], injected: {}, locale: [] };
-  const remoteResult = (name, ok, value, error) => {
-    return ok ? { ok: true, value } : { ok: false, error };
-  };
+  const ok = (value) => ({ ok: true, value });
   const defaults = {
-    events: (request) => {
-      return {
-        ok: true,
-        value: {
-          records: events.filter((event) => event.seq <= request.throughSeq).map((event) => ({ type: 'event', event })),
-          hasMore: false,
-          cursor: request.throughSeq,
-        },
-      };
-    },
-    selectModel: (request) => remoteResult('selectModel', true, { selected: request }),
-    attachment: (request) => remoteResult('attachment', true, {
+    events: (request) => ok({
+      records: events.filter((event) => event.seq <= request.throughSeq).map((event) => ({ type: 'event', event })),
+      hasMore: false,
+      cursor: request.throughSeq,
+    }),
+    selectModel: (request) => ok({ selected: request }),
+    attachment: (request) => ok({
       attachment: { ...request.attachment, mediaType: 'image/png', name: 'shot.png' },
       data: 'QUJD',
     }),
-    prompt: (request) => remoteResult('prompt', true, { accepted: true }),
-    forkSession: (_sessionId, _onCreated, options) => {
-      return 'session-child';
-    },
+    prompt: () => ok({ accepted: true }),
+    forkSession: () => 'session-child',
   };
   const session = {};
   for (const name of ['events', 'selectModel', 'attachment', 'prompt']) {
@@ -115,11 +106,11 @@ function createHarness({ events = EVENTS, overrides = {} } = {}) {
     },
     contextMenus: {
       register: (contribution) => { registered.menus.push(contribution); return () => {}; },
-      notify: (message, success) => { calls.push({ type: 'notify', message, success }); },
+      notify: (message, success, action) => { calls.push({ type: 'notify', message, success, action }); },
       open: (target, point, options) => { calls.push({ type: 'open-menu', target, point, options }); },
     },
     remote: {
-      models: { catalog: async () => ({ ok: true, value: CATALOG }) },
+      models: { catalog: async () => ok(CATALOG) },
       session,
     },
     uiWorkspace: {
@@ -137,6 +128,7 @@ function createHarness({ events = EVENTS, overrides = {} } = {}) {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const ofType = (calls, type) => calls.filter((call) => call.type === type);
+const types = (calls) => calls.map((call) => call.type);
 
 function target(overrides = {}) {
   return {
@@ -154,23 +146,19 @@ function target(overrides = {}) {
 
 test('chooseCut uses the previous turn end when nothing was queued during that turn', () => {
   const events = EVENTS.filter((event) => event.seq < TURN.start);
-  const plan = core.chooseCut(TURN, PREVIOUS, events);
-  assert.deepEqual(plan, { cut: 25, clean: true });
+  assert.deepEqual(core.chooseCut(TURN, PREVIOUS, events), { cut: 25, clean: true });
 });
 
 test('chooseCut moves past the opening claims when a prompt was queued during the previous turn', () => {
   const events = [...EVENTS.filter((event) => event.seq < TURN.start), splice(20, ['m2'], 0)];
-  const plan = core.chooseCut(TURN, PREVIOUS, events);
-  assert.deepEqual(plan, { cut: 32, clean: false });
+  assert.deepEqual(core.chooseCut(TURN, PREVIOUS, events), { cut: 32, clean: false });
 });
 
 test('chooseCut falls back safely for a first turn, an unloaded turn, or an unread history', () => {
   assert.deepEqual(core.chooseCut(TURN, undefined, EVENTS), { cut: 32, clean: false });
   assert.deepEqual(core.chooseCut(TURN, PREVIOUS, undefined), { cut: 32, clean: false });
-  // A page that does not reach the previous turn start proves nothing about it.
   const short = EVENTS.filter((event) => event.seq >= 26);
   assert.deepEqual(core.chooseCut(TURN, PREVIOUS, short), { cut: 32, clean: false });
-  // Without a loaded first step there is no safe boundary at all.
   assert.deepEqual(core.chooseCut({ turn: 2, start: 30 }, PREVIOUS, undefined), { cut: null, clean: false });
 });
 
@@ -197,32 +185,31 @@ test('replayPlan keeps text, collects images, and counts files it cannot resend'
   assert.deepEqual(core.replayPlan(undefined), { parts: [], images: [], droppedFiles: 0 });
 });
 
-test('the rerun menu offers the current model, then every other model by provider', () => {
+test('the rerun menu offers the current model, warns about dropped files, then every other model', () => {
   const seen = [];
-  const rerun = (selection) => { seen.push(selection); };
   const actions = core.buildRerunMenu({
     t: translate,
     current: { provider: 'bailian', model: 'kimi' },
     catalog: { value: CATALOG, status: 'ready', error: null },
     canFork: true,
-    rerun,
+    content: target().content,
+    rerun: (selection) => { seen.push(selection); },
   });
   assert.equal(actions[0].label, '用当前模型重跑（kimi-k2.7-code）');
-  assert.equal(actions[1].id, 'switch');
-  assert.equal(actions[1].disabled, true);
-  assert.equal(actions[1].separatorBefore, true);
-  assert.deepEqual(actions.slice(2).map((action) => action.label), ['百炼', 'DeepSeek 账号']);
-  const [kimi, qwen] = actions[2].children;
-  // One visible effort selects directly; several become a submenu.
-  assert.equal(kimi.children, undefined);
+  assert.deepEqual([actions[1].id, actions[1].disabled], ['filesDropped', true]);
+  assert.equal(actions[1].label, '此消息含 1 个文件附件，重跑时不会重新发送');
+  assert.deepEqual([actions[2].id, actions[2].disabled, actions[2].separatorBefore], ['switch', true, true]);
+  assert.deepEqual(actions.slice(3).map((action) => action.label), ['百炼', 'DeepSeek 账号']);
+  const [kimi, qwen] = actions[3].children;
+  assert.equal(kimi.children, undefined, 'one visible effort selects directly');
   assert.equal(qwen.children, undefined);
-  assert.deepEqual(actions[3].children[0].children.map((effort) => effort.id), ['effort:off', 'effort:high', 'effort:max']);
-  assert.equal(actions[3].children[0].children[2].label, '最大');
+  assert.deepEqual(actions[4].children[0].children.map((effort) => effort.id), ['effort:off', 'effort:high', 'effort:max']);
+  assert.equal(actions[4].children[0].children[2].label, '最大');
 
   actions[0].run();
   kimi.run();
   qwen.run();
-  actions[3].children[0].children[2].run();
+  actions[4].children[0].children[2].run();
   assert.deepEqual(seen, [
     undefined,
     { provider: 'bailian', model: 'kimi', reasoningEffort: 'high' },
@@ -231,26 +218,42 @@ test('the rerun menu offers the current model, then every other model by provide
   ]);
 });
 
-test('the rerun menu explains a loading, failed, or empty catalog and a missing permission', () => {
-  const base = { t: translate, canFork: true, rerun: () => {} };
+test('a single provider lists its models without an extra submenu level', () => {
+  const single = { ...CATALOG, groups: [{ id: 'bailian', name: '百炼', models: CATALOG.groups[0].models }] };
+  const actions = core.buildRerunMenu({
+    t: translate,
+    current: { provider: 'bailian', model: 'kimi' },
+    catalog: { value: single, status: 'ready', error: null },
+    canFork: true,
+    content: [{ type: 'text', text: 'x' }],
+    rerun: () => {},
+  });
+  assert.deepEqual(actions.slice(2).map((action) => action.id), ['model:kimi', 'model:qwen']);
+});
+
+test('the rerun menu explains a loading, failed, or empty catalog, missing content, and a missing permission', () => {
+  const base = { t: translate, canFork: true, content: [{ type: 'text', text: 'x' }], rerun: () => {} };
   const loading = core.buildRerunMenu({ ...base, catalog: { value: null, status: 'loading', error: null } });
   assert.equal(loading[0].label, '用当前模型重跑');
   assert.equal(loading[1].label, '正在加载模型列表…');
   assert.equal(loading[1].disabled, true);
   const failed = core.buildRerunMenu({ ...base, catalog: { value: null, status: 'error', error: 'x' } });
-  assert.equal(failed[1].label, '模型列表加载失败');
+  assert.equal(failed[1].label, '模型列表加载失败，请重新打开菜单重试');
   const empty = core.buildRerunMenu({ ...base, catalog: { value: { groups: [{ id: 'p', models: [] }] }, status: 'ready', error: null } });
   assert.equal(empty[1].label, '没有可用的模型');
+  const noContent = core.buildRerunMenu({ ...base, content: [{ type: 'file', attachment: {} }], catalog: { value: CATALOG, status: 'ready', error: null } });
+  assert.deepEqual(noContent.map((action) => [action.id, action.disabled]), [['noContent', true]]);
+  assert.equal(noContent[0].label, '这条指令没有可重新发送的文字或图片');
   const denied = core.buildRerunMenu({ ...base, canFork: false, catalog: { value: null, status: 'idle', error: null } });
-  assert.deepEqual(denied.map((action) => [action.id, action.disabled]), [['denied', true]]);
+  assert.deepEqual(denied.map((action) => [action.id, action.label, action.disabled]), [['denied', '没有创建分支的权限', true]]);
 });
 
-test('the rewind menu asks for confirmation and states that the original is kept', () => {
+test('the rewind menu explains that this message stays out of the new branch', () => {
   let runs = 0;
   const actions = core.buildRewindMenu({ t: translate, canFork: true, rewind: () => { runs += 1; } });
-  assert.equal(actions[0].label, '回退到这里，输入新的指令');
+  assert.equal(actions[0].label, '回退到这条指令之前，输入新的指令');
   assert.equal(actions[1].disabled, true);
-  assert.equal(actions[1].label, '原对话保留不动，回退会新建一个分支');
+  assert.equal(actions[1].label, '原对话保留不动；这条指令及之后的内容不会带入新分支');
   actions[0].run();
   actions[1].run?.();
   assert.equal(runs, 1);
@@ -287,7 +290,7 @@ test('apply registers the locale, the message actions, the stylesheet, and one m
   assert.deepEqual(harness.registered.menus[0].observe().map((store) => store.getSnapshot().status), ['idle']);
 });
 
-test('rerun with the current model forks at the clean boundary, resends text and images, then opens the branch', async () => {
+test('rerun with the current model announces, forks at the clean boundary, resends text and images, then opens the branch', async () => {
   const image = { attachmentId: 'a1', mediaType: 'image/png', bytes: 9, width: 2, height: 2 };
   const harness = createHarness();
   await settle();
@@ -297,8 +300,8 @@ test('rerun with the current model forks at the clean boundary, resends text and
   assert.equal(actions[0].label, '用当前模型重跑（kimi-k2.7-code）');
   await actions[0].run();
 
-  const types = harness.calls.map((call) => call.type);
-  assert.deepEqual(types, ['events', 'fork', 'attachment', 'prompt', 'notify', 'open']);
+  assert.deepEqual(types(harness.calls), ['notify', 'events', 'fork', 'attachment', 'prompt', 'notify', 'open']);
+  assert.equal(ofType(harness.calls, 'notify')[0].message, '正在新分支中重跑这条指令…');
   assert.equal(ofType(harness.calls, 'events')[0].request.throughSeq, TURN.start - 1);
   assert.deepEqual(ofType(harness.calls, 'fork')[0].options, { atSeq: PREVIOUS.end });
   const { request } = ofType(harness.calls, 'prompt')[0];
@@ -309,8 +312,9 @@ test('rerun with the current model forks at the clean boundary, resends text and
     { type: 'text', text: '重跑' },
     { type: 'image', mediaType: 'image/png', data: 'QUJD', name: 'shot.png' },
   ]);
-  assert.equal(ofType(harness.calls, 'notify')[0].success, true);
-  assert.equal(ofType(harness.calls, 'notify')[0].message, '已在新分支中重新发送这条指令，1 个文件附件未重新发送');
+  const done = ofType(harness.calls, 'notify')[1];
+  assert.equal(done.success, true);
+  assert.equal(done.message, '已在新分支中重新发送这条指令，1 个文件附件未重新发送');
   assert.equal(ofType(harness.calls, 'open')[0].id, 'session-child');
   assert.equal(ofType(harness.calls, 'selectModel').length, 0, 'the current model needs no selection');
 });
@@ -318,12 +322,10 @@ test('rerun with the current model forks at the clean boundary, resends text and
 test('rerun with another model selects it on the branch before sending the instruction', async () => {
   const harness = createHarness({ events: [...EVENTS, splice(20, ['m2'], 0)] });
   await settle();
-  const actions = harness.registered.menus[0].resolve(target());
+  const actions = harness.registered.menus[0].resolve(target({ content: [{ type: 'text', text: '重写这段话' }] }));
   const deepseek = actions.find((action) => action.id === 'group:deepseek');
   await deepseek.children[0].children[2].run();
-  const types = harness.calls.map((call) => call.type);
-  assert.deepEqual(types, ['events', 'fork', 'selectModel', 'prompt', 'notify', 'open']);
-  // A prompt queued during the previous turn moves the boundary past the claims.
+  assert.deepEqual(types(harness.calls), ['notify', 'events', 'fork', 'selectModel', 'prompt', 'notify', 'open']);
   assert.deepEqual(ofType(harness.calls, 'fork')[0].options, { atSeq: TURN.stepStart - 1 });
   assert.deepEqual(ofType(harness.calls, 'selectModel')[0].request, {
     sessionId: 'session-child', provider: 'deepseek', model: 'flash', reasoningEffort: 'max',
@@ -331,14 +333,15 @@ test('rerun with another model selects it on the branch before sending the instr
   assert.deepEqual(ofType(harness.calls, 'prompt')[0].request.content, [{ type: 'text', text: '重写这段话' }]);
 });
 
-test('rewind forks at the same boundary and opens the branch without sending anything', async () => {
+test('rewind announces, forks at the same boundary, and opens the branch without sending anything', async () => {
   const harness = createHarness();
   await settle();
   const actions = harness.registered.menus[0].resolve(target({ mode: 'rewind' }));
   await actions[0].run();
-  assert.deepEqual(harness.calls.map((call) => call.type), ['events', 'fork', 'open', 'notify']);
+  assert.deepEqual(types(harness.calls), ['notify', 'events', 'fork', 'open', 'notify']);
+  assert.equal(ofType(harness.calls, 'notify')[0].message, '正在创建分支…');
   assert.deepEqual(ofType(harness.calls, 'fork')[0].options, { atSeq: PREVIOUS.end });
-  assert.equal(ofType(harness.calls, 'notify')[0].message, '已回退到新分支，可以输入新的指令');
+  assert.equal(ofType(harness.calls, 'notify')[1].message, '已新建分支并回退到这里，可以输入新的指令');
 });
 
 test('a failed fork reports the reason and sends nothing', async () => {
@@ -347,31 +350,36 @@ test('a failed fork reports the reason and sends nothing', async () => {
   } });
   await settle();
   await harness.registered.menus[0].resolve(target())[0].run();
-  assert.deepEqual(harness.calls.map((call) => call.type), ['events', 'fork', 'notify']);
-  const notice = ofType(harness.calls, 'notify')[0];
+  assert.deepEqual(types(harness.calls), ['notify', 'events', 'fork', 'notify']);
+  const notice = ofType(harness.calls, 'notify')[1];
   assert.equal(notice.success, false);
   assert.equal(notice.message, '创建分支失败：writer is held');
+  assert.equal(notice.action, undefined, 'no branch exists, so no way back is offered');
 });
 
-test('a failed model switch or prompt keeps the branch open and reports which step failed', async () => {
+test('a failed model switch or prompt keeps the branch open, reports the step, and offers the way back', async () => {
   const modelFailure = createHarness({ overrides: {
     selectModel: () => ({ ok: false, error: { code: 'session/model-unavailable', message: 'not routable' } }),
   } });
   await settle();
   await modelFailure.registered.menus[0].resolve(target()).find((action) => action.id === 'group:bailian').children[1].run();
-  assert.deepEqual(modelFailure.calls.map((call) => call.type), ['events', 'fork', 'selectModel', 'notify', 'open']);
-  assert.equal(ofType(modelFailure.calls, 'notify')[0].message, '分支已创建，但切换模型失败：not routable');
+  assert.deepEqual(types(modelFailure.calls), ['notify', 'events', 'fork', 'selectModel', 'notify', 'open']);
+  const modelNotice = ofType(modelFailure.calls, 'notify')[1];
+  assert.equal(modelNotice.message, '分支已创建，但切换模型失败：not routable');
+  assert.equal(modelNotice.action.label, '返回原会话');
+  modelNotice.action.run();
+  assert.equal(ofType(modelFailure.calls, 'open').at(-1).id, 'session-source', 'the way back reopens the source');
 
   const promptFailure = createHarness({ overrides: {
     prompt: () => ({ ok: false, error: { code: 'session/agent-busy', message: 'busy' } }),
   } });
   await settle();
   await promptFailure.registered.menus[0].resolve(target())[0].run();
-  assert.deepEqual(promptFailure.calls.map((call) => call.type), ['events', 'fork', 'prompt', 'notify', 'open']);
-  assert.equal(ofType(promptFailure.calls, 'notify')[0].message, '分支已创建，但发送指令失败：busy');
+  assert.deepEqual(types(promptFailure.calls), ['notify', 'events', 'fork', 'prompt', 'notify', 'open']);
+  assert.equal(ofType(promptFailure.calls, 'notify')[1].message, '分支已创建，但发送指令失败：busy');
 });
 
-test('an unreadable history still produces a safe boundary, and an instruction with nothing to resend is refused', async () => {
+test('an unreadable history still produces a safe boundary, and nothing to resend is refused early', async () => {
   const harness = createHarness({ overrides: {
     events: () => ({ ok: false, error: { code: 'session/not-found', message: 'gone' } }),
   } });
@@ -381,9 +389,11 @@ test('an unreadable history still produces a safe boundary, and an instruction w
 
   const empty = createHarness();
   await settle();
-  await empty.registered.menus[0].resolve(target({ content: [{ type: 'file', attachment: {} }] }))[0].run();
-  assert.deepEqual(empty.calls.filter((call) => call.type !== 'events' && call.type !== 'open-menu').map((call) => call.type), ['notify']);
-  assert.equal(ofType(empty.calls, 'notify')[0].message, '这条指令没有可重新发送的文字或图片');
+  // Nothing to resend is refused in the menu itself, before any branch is created.
+  const blocked = empty.registered.menus[0].resolve(target({ content: [{ type: 'file', attachment: {} }] }));
+  assert.deepEqual(blocked.map((action) => [action.id, action.disabled, typeof action.run]), [['noContent', true, 'undefined']]);
+  assert.equal(blocked[0].label, '这条指令没有可重新发送的文字或图片');
+  assert.deepEqual(types(empty.calls), []);
 });
 
 test('the message actions capture the clicked message and open the menu on click and on the context gesture', () => {
@@ -405,7 +415,8 @@ test('the message actions capture the clicked message and open the menu on click
   });
   const [rerun, rewind] = tree.children;
   assert.equal(rerun.props['aria-label'], '重跑这条指令');
-  assert.equal(rewind.props['aria-label'], '回退到这里');
+  assert.equal(rewind.props['aria-label'], '回退到这条指令之前');
+  assert.equal(rerun.props.title, '重跑这条指令');
   assert.equal(rerun.props.tabIndex, 0, 'the context gesture is bound');
   const anchor = { getBoundingClientRect: () => ({ left: 40, width: 28, bottom: 90 }) };
   rerun.props.onClick({ currentTarget: anchor });
@@ -418,15 +429,13 @@ test('the message actions capture the clicked message and open the menu on click
   assert.equal(captured.kind, core.TARGET_KIND);
   assert.equal(captured.value.messageId, 'm2');
   assert.deepEqual(captured.value.content, [{ type: 'text', text: '你好' }]);
-  assert.deepEqual(captured.value.turn, { turn: 2, start: undefined, end: undefined, stepStart: undefined });
   assert.deepEqual(captured.value.previous, { turn: 1, start: 10, end: 25, stepStart: undefined });
   assert.deepEqual(captured.value.current, { provider: 'bailian', model: 'kimi', reasoningEffort: 'high' });
   assert.equal(captured.value.canFork, true);
-  // The context gesture resolves the same captured value.
   assert.deepEqual(rerun.props.onContextMenu().value.mode, 'rerun');
 });
 
-test('without fork access the actions explain themselves instead of opening a menu', () => {
+test('without fork access the buttons are marked unavailable and explain themselves', () => {
   const harness = createHarness();
   harness.registered.injected[core.SLOT]();
   const component = harness.registered.slots[0].component;
@@ -440,11 +449,15 @@ test('without fork access the actions explain themselves instead of opening a me
     useAccess: () => false,
     useContextMenu: () => ({ getTriggerProps: () => ({ onContextMenu: () => {} }) }),
   });
-  assert.equal(tree.children[0].props.onContextMenu, undefined);
-  tree.children[0].props.onClick({ currentTarget: { getBoundingClientRect: () => ({}) } });
+  const [rerun, rewind] = tree.children;
+  assert.equal(rerun.props['aria-disabled'], 'true');
+  assert.equal(rerun.props['data-unavailable'], '');
+  assert.equal(rerun.props.title, '没有创建分支的权限');
+  assert.equal(rerun.props.onContextMenu, undefined);
+  assert.equal(rewind.props['aria-disabled'], 'true');
+  rerun.props.onClick({ currentTarget: { getBoundingClientRect: () => ({}) } });
   assert.equal(ofType(harness.calls, 'open-menu').length, 0);
-  assert.equal(ofType(harness.calls, 'notify')[0].message, '当前没有创建分支的权限');
-  // A message id the transcript does not hold renders nothing.
+  assert.equal(ofType(harness.calls, 'notify')[0].message, '没有创建分支的权限');
   assert.equal(component({
     messageId: 'missing', sessionId: 's', useChat: (selector) => selector(snapshot),
     useProjection: () => undefined, useAccess: () => true,
@@ -456,6 +469,7 @@ test('the stylesheet uses only host theme tokens and the client module imports n
   const colours = [...core.CSS.matchAll(/var\((--[\w-]+)/g)].map((match) => match[1]);
   for (const token of colours) assert.ok(token.startsWith('--dsw-') || token.startsWith('--dsh-'), token);
   assert.doesNotMatch(core.CSS, /#[0-9a-f]{3,8}\b|rgba?\(/);
+  assert.match(core.CSS, /\.drr-actions \{[^}]*gap: 8px/, 'the row gap matches the host action row');
   const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8');
   assert.deepEqual([...source.matchAll(/require\(([^)]*)\)/g)].map((match) => match[1]), ["'react'"]);
 });
