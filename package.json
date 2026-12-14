@@ -42,5 +42,13 @@
         "@deepseek-ai/dsh-client-ui-context-menu"
       ]
     }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/smellingtiger/dsh-rerun-rewind.git"
+  },
+  "homepage": "https://github.com/smellingtiger/dsh-rerun-rewind#readme",
+  "bugs": {
+    "url": "https://github.com/smellingtiger/dsh-rerun-rewind/issues"
   }
 }
