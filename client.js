@@ -2,13 +2,15 @@
 //
 // Two actions under every durable user message in the Chat transcript:
 //
-//   rerun  — branch the Session right before that message's turn and send the
-//            same instruction again, with the current model or another one.
-//   rewind — branch the Session right before that message's turn and leave the
-//            composer empty, so a different instruction continues from there.
+//   rerun  — rewind to before that message's turn, then send the same
+//            instruction again with the current model or another one.
+//   rewind — rewind to before that message's turn and leave the composer empty.
 //
-// Both build on the Host's own fork, so the source Session is never modified.
-// The Host half (index.js) registers nothing.
+// "Rewind" uses DSH's supported Session fork: a child Session is created at the
+// cut and opened, then the source Session is archived (hidden). Visually the
+// conversation returns to the chosen point and the later content is gone; the
+// source is archived, not deleted (DSH exposes no delete API). Nothing is
+// modified in place and no raw event is erased. The Host half registers nothing.
 (function (root) {
   'use strict';
 
@@ -26,56 +28,62 @@
 
   const zh = {
     'action.rerun': '重跑这条指令',
-    'action.rewind': '回退到这条指令之前',
+    'action.rewind': '回退到本轮对话发起前',
     'menu.rerunCurrent': '用当前模型重跑（{model}）',
     'menu.rerunCurrentGeneric': '用当前模型重跑',
-    'menu.switchModel': '换一个模型重跑',
+    'menu.switchModel': '选择模型重新跑',
     'menu.loading': '正在加载模型列表…',
     'menu.empty': '没有可用的模型',
     'menu.catalogFailed': '模型列表加载失败，请重新打开菜单重试',
     'menu.effortDefault': '{effort}（默认）',
     'menu.filesDropped': '此消息含 {count} 个文件附件，重跑时不会重新发送',
-    'menu.rewind': '回退到这条指令之前，输入新的指令',
-    'menu.rewindHint': '原对话保留不动；这条指令及之后的内容不会带入新分支',
-    'notify.rerunStarting': '正在新分支中重跑这条指令…',
-    'notify.rewindStarting': '正在创建分支…',
-    'notify.rerunStarted': '已在新分支中重新发送这条指令',
-    'notify.rerunStartedFilesDropped': '已在新分支中重新发送这条指令，{count} 个文件附件未重新发送',
-    'notify.rewindStarted': '已新建分支并回退到这里，可以输入新的指令',
+    'menu.rerunHint': '回到该指令之前重新发送；原会话归档隐藏，不删除',
+    'menu.rewind': '回退到本轮对话发起前',
+    'menu.rewindHint': '回到该指令之前继续输入；原会话归档隐藏，不删除',
+    'notify.rerunStarting': '正在回退并重跑这条指令…',
+    'notify.rewindStarting': '正在回退…',
+    'notify.rerunStarted': '已回退并重新发送这条指令，原会话已归档',
+    'notify.rerunStartedFilesDropped': '已回退并重新发送这条指令，{count} 个文件附件未重新发送，原会话已归档',
+    'notify.rewindStarted': '已回退到本轮对话发起前，原会话已归档，可以输入新的指令',
     'notify.noContent': '这条指令没有可重新发送的文字或图片',
     'notify.noCut': '无法确定这条指令之前的位置，请先向上加载更早的对话',
-    'notify.forkDenied': '没有创建分支的权限',
-    'notify.forkFailed': '创建分支失败：{reason}',
-    'notify.modelFailed': '分支已创建，但切换模型失败：{reason}',
-    'notify.promptFailed': '分支已创建，但发送指令失败：{reason}',
+    'notify.denied': '当前会话不支持此操作',
+    'notify.prepareFailed': '读取图片失败，原会话未改动：{reason}',
+    'notify.forkFailed': '回退失败，原会话未改动：{reason}',
+    'notify.modelFailed': '切换模型失败，原会话未改动：{reason}',
+    'notify.promptFailed': '发送指令失败，原会话未改动：{reason}',
+    'notify.archiveFailed': '已回退，但归档原会话失败：{reason}',
     'notify.backToSource': '返回原会话',
     'notify.backFailed': '返回原会话失败',
   };
 
   const en = {
     'action.rerun': 'Rerun this instruction',
-    'action.rewind': 'Rewind to before this message',
+    'action.rewind': 'Rewind to before this turn',
     'menu.rerunCurrent': 'Rerun with the current model ({model})',
     'menu.rerunCurrentGeneric': 'Rerun with the current model',
-    'menu.switchModel': 'Rerun with another model',
+    'menu.switchModel': 'Choose a model and rerun',
     'menu.loading': 'Loading the model list…',
     'menu.empty': 'No models available',
     'menu.catalogFailed': 'The model list could not be loaded. Reopen the menu to retry.',
     'menu.effortDefault': '{effort} (default)',
     'menu.filesDropped': 'This message has {count} file attachment(s) that will not be resent',
-    'menu.rewind': 'Rewind to before this message and enter a new instruction',
-    'menu.rewindHint': 'The original conversation is kept; this message and everything after it stay out of the new branch',
-    'notify.rerunStarting': 'Rerunning the instruction in a new branch…',
-    'notify.rewindStarting': 'Creating the branch…',
-    'notify.rerunStarted': 'The instruction was sent again in a new branch',
-    'notify.rerunStartedFilesDropped': 'The instruction was sent again in a new branch; {count} file attachment(s) were not resent',
-    'notify.rewindStarted': 'Rewound. The new branch is open — enter a new instruction.',
+    'menu.rerunHint': 'Rewinds before this instruction and resends it; the original session is archived, not deleted',
+    'menu.rewind': 'Rewind to before this turn',
+    'menu.rewindHint': 'Continues before this instruction; the original session is archived, not deleted',
+    'notify.rerunStarting': 'Rewinding and rerunning the instruction…',
+    'notify.rewindStarting': 'Rewinding…',
+    'notify.rerunStarted': 'Rewound and resent the instruction; the original session is archived',
+    'notify.rerunStartedFilesDropped': 'Rewound and resent the instruction; {count} file attachment(s) were not resent; the original session is archived',
+    'notify.rewindStarted': 'Rewound to before this turn; the original session is archived. Enter a new instruction.',
     'notify.noContent': 'This instruction has no text or image to send again',
     'notify.noCut': 'The point before this instruction could not be located. Load earlier history first.',
-    'notify.forkDenied': 'Creating a branch is not allowed',
-    'notify.forkFailed': 'Creating the branch failed: {reason}',
-    'notify.modelFailed': 'The branch was created, but switching the model failed: {reason}',
-    'notify.promptFailed': 'The branch was created, but sending the instruction failed: {reason}',
+    'notify.denied': 'This action is not available in the current session',
+    'notify.prepareFailed': 'Reading an image failed; the original session is unchanged: {reason}',
+    'notify.forkFailed': 'Rewind failed; the original session is unchanged: {reason}',
+    'notify.modelFailed': 'Switching the model failed; the original session is unchanged: {reason}',
+    'notify.promptFailed': 'Sending the instruction failed; the original session is unchanged: {reason}',
+    'notify.archiveFailed': 'Rewound, but archiving the original session failed: {reason}',
     'notify.backToSource': 'Back to the original session',
     'notify.backFailed': 'Could not return to the original session',
   };
@@ -141,20 +149,9 @@
 
   /**
    * Pick the inclusive event boundary of a branch that excludes the whole turn
-   * of one user message.
-   *
-   * A fork inherits its parent's pending inbox, and a prompt is logged as an
-   * inbox insertion before its `turn/start`, then claimed after it. The clean
-   * boundary is therefore the previous turn's `turn/end`, but only when nothing
-   * was queued during that turn; otherwise a message would stay pending in the
-   * branch and start generating on its own. In that case the cut moves to just
+   * of one user message. The clean boundary is the previous turn's `turn/end`
+   * when nothing was queued during that turn; otherwise the cut moves to just
    * before the turn's first `step/start`, after the claims emptied the inbox.
-   * The branch then carries one empty, closed turn at its tail.
-   *
-   * @param turn - facts of the turn that holds the message.
-   * @param previous - facts of the turn before it, when loaded.
-   * @param events - durable Session events up to the turn start, when read.
-   * @returns the boundary and whether it is the clean one; null when unknown.
    */
   function chooseCut(turn, previous, events) {
     const fallback = turn !== undefined && turn.stepStart !== undefined ? turn.stepStart - 1 : null;
@@ -192,11 +189,7 @@
     return undefined;
   }
 
-  /**
-   * Split the durable content of one user message into what a rerun can send.
-   * Text is sent as is, images are re-read from the source Session, and file
-   * attachments are counted because their upload receipts cannot be reused.
-   */
+  /** Text is replayed, images are re-read before the rewind, files are counted and omitted. */
   function replayPlan(content) {
     const parts = [];
     const images = [];
@@ -237,8 +230,8 @@
   }
 
   /** Build the menu of one rerun: the current model first, then every other model. */
-  function buildRerunMenu({ t, current, catalog, canFork, content, rerun }) {
-    if (!canFork) return [{ id: 'denied', label: t('notify.forkDenied'), disabled: true }];
+  function buildRerunMenu({ t, current, catalog, canAct, content, rerun }) {
+    if (!canAct) return [{ id: 'denied', label: t('notify.denied'), disabled: true }];
     const plan = replayPlan(content);
     if (plan.parts.length === 0 && plan.images.length === 0) {
       return [{ id: 'noContent', label: t('notify.noContent'), disabled: true }];
@@ -253,6 +246,7 @@
     if (plan.droppedFiles > 0) {
       actions.push({ id: 'filesDropped', label: t('menu.filesDropped', { count: plan.droppedFiles }), disabled: true });
     }
+    actions.push({ id: 'hint', label: t('menu.rerunHint'), disabled: true });
     if (catalog.status !== 'ready') {
       actions.push({
         id: 'unavailable',
@@ -270,7 +264,6 @@
     }
     actions.push({ id: 'switch', label: t('menu.switchModel'), disabled: true, separatorBefore: true });
     if (groups.length === 1) {
-      // One provider: list its models directly, without an extra submenu level.
       for (const model of groups[0].models) actions.push(modelAction(t, groups[0], model, rerun));
     } else {
       for (const group of groups) {
@@ -308,8 +301,8 @@
     };
   }
 
-  function buildRewindMenu({ t, canFork, rewind }) {
-    if (!canFork) return [{ id: 'denied', label: t('notify.forkDenied'), disabled: true }];
+  function buildRewindMenu({ t, canAct, rewind }) {
+    if (!canAct) return [{ id: 'denied', label: t('notify.denied'), disabled: true }];
     return [
       { id: 'rewind', label: t('menu.rewind'), run: rewind },
       { id: 'hint', label: t('menu.rewindHint'), disabled: true },
@@ -364,29 +357,24 @@
     const RERUN_ICON = () => h('svg', { viewBox: '0 0 16 16', 'aria-hidden': true },
       h('path', { d: 'M13.5 8a5.5 5.5 0 1 1-1.6-3.9', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linecap': 'round' }),
       h('path', { d: 'M13.7 2.6v3.2h-3.2', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
-    // A counterclockwise arrow reads as "back in time", distinct from the
-    // clockwise rerun arrow and from a reply gesture.
+    // U-shaped return arrow, distinct from the circular rerun glyph.
     const REWIND_ICON = () => h('svg', { viewBox: '0 0 16 16', 'aria-hidden': true },
-      h('path', { d: 'M2.5 8a5.5 5.5 0 1 0 1.6-3.9', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linecap': 'round' }),
-      h('path', { d: 'M2.3 2.6v3.2h3.2', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+      h('path', { d: 'M12.5 2.5v5a4.5 4.5 0 0 1-9 0v-5', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }),
+      h('path', { d: 'm1 5 2.5-2.5L6 5', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
 
     /** One read-only element that carries the stylesheet, so it unmounts with the plugin. */
     function Styles() {
       return h('style', { 'data-drr-styles': '' }, CSS);
     }
 
-    /**
-     * Shared operations of one plugin lifetime. Each takes the plain target the
-     * context menu captured, so a menu action acts on the message the user
-     * clicked even if the view has since changed.
-     */
+    /** Operations shared by one plugin lifetime. */
     function createOperations(ctx) {
       const t = ctx.locale.bind(NS);
       const ongoing = createStore(new Set());
       const notify = (message, success) => { ctx.contextMenus.notify(message, success); };
       const catalog = createCatalog(ctx);
 
-      /** A failure after the branch exists offers a way back to the source. */
+      /** A failure before the source is archived offers a way back to it. */
       const notifyFailure = (message, sourceSessionId) => {
         ctx.contextMenus.notify(message, false, {
           label: t('notify.backToSource'),
@@ -429,7 +417,7 @@
         return events;
       }
 
-      /** Fork the source right before the captured message's turn and return the branch id. */
+      /** Fork the source right before the captured message's turn and return the child id. */
       async function forkBranch(target) {
         const turn = target.turn;
         const cut = chooseCut(turn, target.previous).cut;
@@ -448,7 +436,34 @@
         }
       }
 
-      /** Send the captured instruction again in a new branch, under `selection` when one was chosen. */
+      /** Read the replay content (text + images) from the source before any rewind. */
+      async function prepareContent(target, plan) {
+        const content = plan.parts.slice();
+        for (const attachment of plan.images) {
+          const result = await ctx.remote.session.attachment({ sessionId: target.sessionId, attachment });
+          if (!result.ok) throw new Error(t('notify.prepareFailed', { reason: failureOf(result) }));
+          const name = result.value.attachment.name;
+          content.push({
+            type: 'image',
+            mediaType: result.value.attachment.mediaType,
+            data: result.value.data,
+            ...(name === undefined ? {} : { name }),
+          });
+        }
+        return content;
+      }
+
+      /** Archive (hide) the source; never deletes. Returns {ok, reason}. */
+      async function archiveSource(sessionId) {
+        try {
+          await ctx.uiWorkspace.archiveSession(sessionId, { stopActivity: true });
+          return { ok: true };
+        } catch (error) {
+          return { ok: false, reason: messageOf(error) };
+        }
+      }
+
+      /** Rewind, then resend the captured instruction under `selection` when chosen. */
       async function rerun(target, selection) {
         const plan = replayPlan(target.content);
         if (plan.parts.length === 0 && plan.images.length === 0) {
@@ -456,6 +471,13 @@
           return;
         }
         notify(t('notify.rerunStarting'), true);
+        let content;
+        try {
+          content = await prepareContent(target, plan);
+        } catch (error) {
+          notify(messageOf(error), false);
+          return;
+        }
         let childId;
         try {
           childId = await forkBranch(target);
@@ -473,18 +495,6 @@
             });
             if (!result.ok) throw new Error(t('notify.modelFailed', { reason: failureOf(result) }));
           }
-          const content = plan.parts.slice();
-          for (const attachment of plan.images) {
-            const result = await ctx.remote.session.attachment({ sessionId: target.sessionId, attachment });
-            if (!result.ok) throw new Error(t('notify.promptFailed', { reason: failureOf(result) }));
-            const name = result.value.attachment.name;
-            content.push({
-              type: 'image',
-              mediaType: result.value.attachment.mediaType,
-              data: result.value.data,
-              ...(name === undefined ? {} : { name }),
-            });
-          }
           const prompt = await ctx.remote.session.prompt({
             requestId: uuid(),
             sessionId: childId,
@@ -492,25 +502,34 @@
             content,
           });
           if (!prompt.ok) throw new Error(t('notify.promptFailed', { reason: failureOf(prompt) }));
-          notify(plan.droppedFiles > 0
-            ? t('notify.rerunStartedFilesDropped', { count: plan.droppedFiles })
-            : t('notify.rerunStarted'), true);
         } catch (error) {
+          // The source is still active and unarchived; offer a way back to it.
           notifyFailure(messageOf(error), target.sessionId);
+          ctx.uiWorkspace.openSession(childId);
+          return;
         }
         ctx.uiWorkspace.openSession(childId);
+        const archived = await archiveSource(target.sessionId);
+        notify(archived.ok
+          ? (plan.droppedFiles > 0
+            ? t('notify.rerunStartedFilesDropped', { count: plan.droppedFiles })
+            : t('notify.rerunStarted'))
+          : t('notify.archiveFailed', { reason: archived.reason }), archived.ok);
       }
 
-      /** Open a new branch that ends right before the captured message's turn. */
+      /** Rewind to before the captured message's turn and leave the composer empty. */
       async function rewind(target) {
         notify(t('notify.rewindStarting'), true);
+        let childId;
         try {
-          const childId = await forkBranch(target);
-          ctx.uiWorkspace.openSession(childId);
-          notify(t('notify.rewindStarted'), true);
+          childId = await forkBranch(target);
         } catch (error) {
           notify(messageOf(error), false);
+          return;
         }
+        ctx.uiWorkspace.openSession(childId);
+        const archived = await archiveSource(target.sessionId);
+        notify(archived.ok ? t('notify.rewindStarted') : t('notify.archiveFailed', { reason: archived.reason }), archived.ok);
       }
 
       return { t, ongoing, catalog, run, rerun, rewind };
@@ -557,18 +576,17 @@
         ctx.effect(() => ctx.locale.register(NS, { zh, en }));
 
         /** Actions under one durable user message: rerun, then rewind. */
-        function MessageActions({ messageId, sessionId, useChat, useProjection, useAccess, useContextMenu }) {
+        function MessageActions({ messageId, sessionId, useChat, useProjection, useAccess, useSessionAccess, useContextMenu }) {
           const node = useChat((snapshot) => findUserNode(snapshot, messageId));
           const previous = useChat((snapshot) => previousTurnOf(snapshot, node));
-          const canFork = useAccess('session/fork');
+          const canAct = useAccess('session/fork') && useSessionAccess(sessionId, 'workspace/archiveSession');
           const modelSelection = useProjection('modelSelection');
           const busyRerun = React.useSyncExternalStore(ongoing.subscribe, () => ongoing.getSnapshot().has(messageId + ':rerun'));
           const busyRewind = React.useSyncExternalStore(ongoing.subscribe, () => ongoing.getSnapshot().has(messageId + ':rewind'));
           const { getTriggerProps } = useContextMenu();
           const opener = React.useId();
-          // Right-click and the context-menu key resolve the target when the gesture begins.
-          const latest = React.useRef({ node, previous, modelSelection, canFork });
-          latest.current = { node, previous, modelSelection, canFork };
+          const latest = React.useRef({ node, previous, modelSelection, canAct });
+          latest.current = { node, previous, modelSelection, canAct };
           if (node === undefined || node.data === undefined) return null;
 
           const capture = (mode) => {
@@ -589,7 +607,7 @@
                   model: selection.model,
                   ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
                 },
-                canFork: now.canFork === true,
+                canAct: now.canAct === true,
               },
             };
           };
@@ -597,13 +615,13 @@
             const rect = event.currentTarget.getBoundingClientRect();
             ctx.contextMenus.open(capture(mode), { x: rect.left + rect.width / 2, y: rect.bottom }, { opener });
           };
-          const trigger = (mode) => (canFork
+          const trigger = (mode) => (canAct
             ? getTriggerProps(() => capture(mode), undefined, opener)
             : {});
-          const denied = () => { ctx.contextMenus.notify(t('notify.forkDenied'), false); };
+          const denied = () => { ctx.contextMenus.notify(t('notify.denied'), false); };
           const click = (mode, busy) => (event) => {
             if (busy) return;
-            if (!canFork) { denied(); return; }
+            if (!canAct) { denied(); return; }
             open(mode)(event);
           };
 
@@ -611,9 +629,9 @@
             type: 'button',
             className: 'drr-action',
             'aria-label': label,
-            title: canFork ? label : t('notify.forkDenied'),
-            'aria-disabled': canFork ? undefined : 'true',
-            'data-unavailable': canFork ? undefined : '',
+            title: canAct ? label : t('notify.denied'),
+            'aria-disabled': canAct ? undefined : 'true',
+            'data-unavailable': canAct ? undefined : '',
             'aria-busy': busy ? 'true' : undefined,
             'data-drr-busy': busy ? '' : undefined,
             'data-action-ongoing': busy ? 'true' : undefined,
@@ -633,25 +651,23 @@
           id: CONTRIBUTION_ID,
           target: TARGET_KIND,
           order: 100,
-          // An open menu rebuilds when the model catalog arrives or refreshes.
           observe: () => [catalog.store],
           resolve: (target) => {
             if (target.mode === 'rewind') {
-              return buildRewindMenu({ t, canFork: target.canFork, rewind: () => run(target.messageId, 'rewind', () => rewind(target)) });
+              return buildRewindMenu({ t, canAct: target.canAct, rewind: () => run(target.messageId, 'rewind', () => rewind(target)) });
             }
             void catalog.ensure(false);
             return buildRerunMenu({
               t,
               current: target.current,
               catalog: catalog.store.getSnapshot(),
-              canFork: target.canFork,
+              canAct: target.canAct,
               content: target.content,
               rerun: (selection) => run(target.messageId, 'rerun', () => rerun(target, selection)),
             });
           },
         }));
 
-        // Warm the catalog so the first rerun menu already lists the models.
         void catalog.ensure(false);
       },
 

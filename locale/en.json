@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Rerun and rewind",
-    "description": "Adds two actions under every user message in the chat transcript. Rerun sends the same instruction again with the current model or another one, with a choice of reasoning effort. Rewind returns to the point before that instruction so a different one can continue in a new branch. Both create a branch session and leave the original conversation unchanged. A rerun resends text and images but not file attachments, and files already written to the workspace are not undone."
+    "description": "Adds Rerun and Rewind-to-before-this-turn under every user message. Rewind continues before the selected instruction while the original session is archived (hidden, not deleted), so the conversation looks rewound. Rerun picks a model and reasoning effort, rewinds before the instruction, and resends it with the chosen model. Both use DSH's session fork: a new session stopped at the chosen point is opened and the source is then archived. No record is physically deleted and no file change or command is undone."
   }
 }
